@@ -188,8 +188,25 @@ const bots=[];
 // Collision volumes for houses and walkable player-built ramps/platforms.
 const placedBuilds=[];
 const PLAYER_RADIUS=.48;
+// Ray vs axis-aligned box (slab method). Returns hit distance or maxDist if no hit.
+function rayBoxDistance(origin,dir,minX,minY,minZ,maxX,maxY,maxZ,maxDist){
+ let tmin=0,tmax=maxDist;
+ const o=[origin.x,origin.y,origin.z],d=[dir.x,dir.y,dir.z];
+ const bounds=[[minX,maxX],[minY,maxY],[minZ,maxZ]];
+ for(let i=0;i<3;i++){
+  if(Math.abs(d[i])<1e-8){if(o[i]<bounds[i][0]||o[i]>bounds[i][1])return maxDist;}
+  else{
+   let t1=(bounds[i][0]-o[i])/d[i],t2=(bounds[i][1]-o[i])/d[i];
+   if(t1>t2){const tmp=t1;t1=t2;t2=tmp;}
+   tmin=Math.max(tmin,t1);tmax=Math.min(tmax,t2);
+   if(tmin>tmax)return maxDist;
+  }
+ }
+ return tmin>=0?tmin:(tmax>=0?0:maxDist);
+}
 function resolveHouseCollision(prevX,prevZ){
  for(const r of buildingRects){
+  // On or above the roof — no wall push (rooftop is walkable)
   if(player.pos.y>r.h-.05)continue;
   const hx=r.w/2+PLAYER_RADIUS,hz=r.d/2+PLAYER_RADIUS;
   const dx=player.pos.x-r.x,dz=player.pos.z-r.z;
@@ -202,19 +219,39 @@ function resolveHouseCollision(prevX,prevZ){
   }
  }
 }
+function pushLocalOut(localNow,localPrev,halfW,halfD){
+ if(!(Math.abs(localNow.x)<halfW&&Math.abs(localNow.z)<halfD))return false;
+ if(Math.abs(localPrev.z)>=halfD)localNow.z=Math.sign(localPrev.z||1)*halfD;
+ else if(Math.abs(localPrev.x)>=halfW)localNow.x=Math.sign(localPrev.x||1)*halfW;
+ else if(halfW-Math.abs(localNow.x)<halfD-Math.abs(localNow.z))localNow.x=Math.sign(localNow.x||1)*halfW;
+ else localNow.z=Math.sign(localNow.z||1)*halfD;
+ return true;
+}
 function resolveBuildWallCollision(entity,prevX,prevZ,radius=.48){
  for(const b of placedBuilds){
-  if(b.type!=='wall')continue;
-  const wallTop=b.g.position.y+3;
-  if(entity.position.y>wallTop-.05)continue;
   const localPrev=new THREE.Vector3(prevX-b.g.position.x,0,prevZ-b.g.position.z).applyAxisAngle(new THREE.Vector3(0,1,0),-b.g.rotation.y);
   const localNow=new THREE.Vector3(entity.position.x-b.g.position.x,0,entity.position.z-b.g.position.z).applyAxisAngle(new THREE.Vector3(0,1,0),-b.g.rotation.y);
-  const halfW=2+radius,halfD=.11+radius;
-  if(Math.abs(localNow.x)<halfW&&Math.abs(localNow.z)<halfD){
-   if(Math.abs(localPrev.z)>=halfD)localNow.z=Math.sign(localPrev.z||1)*halfD;
-   else if(Math.abs(localPrev.x)>=halfW)localNow.x=Math.sign(localPrev.x||1)*halfW;
-   else if(halfW-Math.abs(localNow.x)<halfD-Math.abs(localNow.z))localNow.x=Math.sign(localNow.x||1)*halfW;
-   else localNow.z=Math.sign(localNow.z||1)*halfD;
+  let halfW,halfD,blocked=false;
+  if(b.type==='wall'){
+   const wallTop=b.g.position.y+3;
+   if(entity.position.y>wallTop-.05)continue;
+   halfW=2+radius;halfD=.11+radius;
+   blocked=pushLocalOut(localNow,localPrev,halfW,halfD);
+  }else if(b.type==='floor'||b.type==='roof'){
+   // Side collision with the slab only when body is below the walk surface (not standing on it)
+   const surface=b.g.position.y+.30;
+   if(entity.position.y>=surface-.05)continue;
+   if(entity.position.y>surface+1.2)continue;
+   halfW=2+radius;halfD=2+radius;
+   blocked=pushLocalOut(localNow,localPrev,halfW,halfD);
+  }else if(b.type==='ramp'){
+   const surface=b.g.position.y+1.05+Math.sin(.48)*localNow.z+.12;
+   if(entity.position.y>=surface-.05)continue;
+   if(entity.position.y>b.g.position.y+2.9)continue;
+   halfW=1.9+radius;halfD=2.6+radius;
+   blocked=pushLocalOut(localNow,localPrev,halfW,halfD);
+  }
+  if(blocked){
    const world=localNow.applyAxisAngle(new THREE.Vector3(0,1,0),b.g.rotation.y);
    entity.position.x=b.g.position.x+world.x;entity.position.z=b.g.position.z+world.z;
   }
@@ -223,19 +260,27 @@ function resolveBuildWallCollision(entity,prevX,prevZ,radius=.48){
 
 function buildSupportHeight(x,z){
  let best=0;
+ // Walkable house rooftops
+ for(const r of buildingRects){
+  if(Math.abs(x-r.x)<r.w/2-.08&&Math.abs(z-r.z)<r.d/2-.08){
+   const surface=r.h+.36;
+   if(surface<=player.pos.y+.85)best=Math.max(best,surface);
+  }
+ }
  for(const b of placedBuilds){
   const local=new THREE.Vector3(x-b.g.position.x,0,z-b.g.position.z);
   local.applyAxisAngle(new THREE.Vector3(0,1,0),-b.g.rotation.y);
   if(b.type==='ramp'&&Math.abs(local.x)<1.85&&Math.abs(local.z)<2.55){
    const surface=b.g.position.y+1.05+Math.sin(.48)*local.z+.12;
    if(surface<=player.pos.y+.7)best=Math.max(best,surface);
-  }else if(b.type==='floor'&&Math.abs(local.x)<1.95&&Math.abs(local.z)<1.95){
+  }else if((b.type==='floor'||b.type==='roof')&&Math.abs(local.x)<1.95&&Math.abs(local.z)<1.95){
    const surface=b.g.position.y+.30;
    if(surface<=player.pos.y+.7)best=Math.max(best,surface);
   }
  }
  return best;
 }
+
 function makeBot(i){
  const g=new THREE.Group(),tone=[0xb94a43,0x9b6845,0x4e758d,0x75658f][i%4];
  const armor=mat(tone),dark=mat(0x26313b),skin=mat(0xd7ad8c),glow=mat(0xffc15c,.35);
@@ -260,7 +305,7 @@ function makeBot(i){
  const pack=new THREE.Mesh(new THREE.BoxGeometry(.43,.5,.2),dark);pack.position.set(0,1.18,.27);g.add(pack);
  const gun=new THREE.Group();gun.position.set(.38,1.34,-.32);gun.scale.set(1.15,1.15,1.15);g.add(gun);
  const receiver=new THREE.Mesh(new THREE.BoxGeometry(.21,.17,.72),mat(0x202a34));receiver.position.set(0,.10,-.12);gun.add(receiver);
- const handguard=new THREE.Mesh(new THREE.BoxGeometry(.16,.12,.42),dark);handguard.position.set(0,.10,-.58);gun.add(handguard);const barrel=new THREE.Mesh(new THREE.CylinderGeometry(.032,.04,.48,8),mat(0x667783,.45));barrel.rotation.x=Math.PI/2;barrel.position.set(0,.12,-.98);gun.add(barrel);const stock=new THREE.Mesh(new THREE.BoxGeometry(.17,.14,.32),mat(0x59636b));stock.position.set(0,.10,.34);gun.add(stock);const grip=new THREE.Mesh(new THREE.BoxGeometry(.11,.24,.14),dark);grip.position.set(0,-.13,.02);gun.add(grip);const magazine=new THREE.Mesh(new THREE.BoxGeometry(.13,.26,.18),dark);magazine.position.set(0,-.17,-.16);gun.add(magazine);
+ const handguard=new THREE.Mesh(new THREE.BoxGeometry(.16,.12,.42),dark);handguard.position.set(0,.10,-.58);gun.add(handguard);const barrel=new THREE.Mesh(new THREE.CylinderGeometry(.032,.04,.48,8),metalGun);barrel.rotation.x=Math.PI/2;barrel.position.set(0,.12,-.98);gun.add(barrel);const stock=new THREE.Mesh(new THREE.BoxGeometry(.17,.14,.32),mat(0x59636b));stock.position.set(0,.10,.34);gun.add(stock);const grip=new THREE.Mesh(new THREE.BoxGeometry(.11,.24,.14),dark);grip.position.set(0,-.13,.02);gun.add(grip);const magazine=new THREE.Mesh(new THREE.BoxGeometry(.13,.26,.18),dark);magazine.position.set(0,-.17,-.16);gun.add(magazine);
  const flash=new THREE.Mesh(new THREE.ConeGeometry(.13,.38,8),new THREE.MeshBasicMaterial({color:0xffd36b,transparent:true,opacity:.9}));
  flash.rotation.x=-Math.PI/2;flash.position.set(0,.12,-1.28);flash.visible=false;gun.add(flash);
  g.position.set((Math.random()-.5)*150,0,(Math.random()-.5)*150);scene.add(g);
@@ -372,7 +417,7 @@ fireBtn.addEventListener('touchstart',e=>{e.preventDefault();lastTouchAction=Dat
 fireBtn.addEventListener('touchend',()=>mouseDown=false,{passive:true});fireBtn.addEventListener('touchcancel',()=>mouseDown=false,{passive:true});
 fireBtn.addEventListener('click',()=>{if(Date.now()-lastTouchAction<700)return;if(buildMode)placeBuild();else shoot()});
 
-function firstBuildBlockDistance(origin,dir,maxDistance){let nearest=maxDistance;const ray=new THREE.Raycaster(origin,dir,0,maxDistance);for(const b of placedBuilds){const hits=ray.intersectObject(b.g,true);if(hits.length&&hits[0].distance<nearest)nearest=hits[0].distance;}return nearest;}
+function firstBuildBlockDistance(origin,dir,maxDistance){let nearest=maxDistance;const ray=new THREE.Raycaster(origin,dir,0,maxDistance);for(const b of placedBuilds){const hits=ray.intersectObject(b.g,true);if(hits.length&&hits[0].distance<nearest)nearest=hits[0].distance;}for(const r of buildingRects){const d=rayBoxDistance(origin,dir,r.x-r.w/2,0,r.z-r.d/2,r.x+r.w/2,r.h+.4,r.z+r.d/2,nearest);if(d<nearest)nearest=d;}return nearest;}
 function shoot(){if(phase!=='landed'||player.ammo[player.weapon]<=0||shotCd>0)return;player.ammo[player.weapon]--;shotCd=player.weapon==='shotgun'?.8:player.weapon==='pistol'?.38:.13;updateHud();
  playShot();weaponRecoil=1;playerFireAnim=.18;
  const dir=camera.getWorldDirection(new THREE.Vector3()).normalize();const maxRange=player.weapon==='shotgun'?24:90,clearRange=firstBuildBlockDistance(camera.position,dir,maxRange);tracer(camera.position.clone(),camera.position.clone().addScaledVector(dir,clearRange),0xffd58a);let hits=0;
@@ -449,7 +494,7 @@ function placeBuild(){
  player.mats-=10;updateHud();toast(buildLabels[type].toUpperCase()+' ПОСТРОЕНА −10');
 }
 
-function finish(win){if(gameOver)return;gameOver=true;document.exitPointerLock();$('end').style.display='grid';$('endtitle').textContent=win?'КОРОЛЕВСКАЯ ПОБЕДА!':'ТЫ ВЫБЫЛ';$('endsub').textContent=`Устранений: ${player.kills}. ${win?'Остров твой!':'Попробуй ещё раз.'}`}
+function finish(win){if(gameOver)return;gameOver=true;if(document.exitPointerLock){try{document.exitPointerLock()}catch(e){}}$('end').style.display='grid';$('endtitle').textContent=win?'КОРОЛЕВСКАЯ ПОБЕДА!':'ТЫ ВЫБЫЛ';$('endsub').textContent=`Устранений: ${player.kills}. ${win?'Остров твой!':'Попробуй ещё раз.'}`}
 function updateCamera(){
  const target=player.pos.clone().add(new THREE.Vector3(0,player.crouching?1.02:1.48,0));
  const cp=Math.cos(player.pitch),sp=Math.sin(player.pitch);
@@ -471,7 +516,7 @@ function drawMinimap(dt){
 function animate(now){requestAnimationFrame(animate);let dt=Math.min((now-last)/1000,.04);last=now;if(gameOver)return;shotCd=Math.max(0,shotCd-dt);mouseMotion=Math.max(0,mouseMotion-dt*2.8);reticleKick=Math.max(0,reticleKick-dt*2.4);$('cross').style.setProperty('--reticle-scale',(1+mouseMotion*.12+reticleKick*.18).toFixed(3));$('cross').classList.toggle('moving',mouseMotion>.08);if(mouseDown&&gameStarted&&phase==='landed'&&!buildMode)shoot();if(toastTimer>0){toastTimer-=dt;if(toastTimer<=0)$('toast').textContent=''}
  phaseTime+=dt;
  if(phase==='plane'){plane.position.x=Math.sin(phaseTime*.15)*12;plane.position.z=35-phaseTime*5;plane.position.y=37;if(phaseTime>4){phase='fall';phaseTime=0;player.pos.set(0,27,0);toast('ПРЫГАЙ! ПРОБЕЛ — ПАРАШЮТ')}}
- else if(phase==='fall'){let ff=(keys.KeyW?1:0)-(keys.KeyS?1:0)-stickInput.y,ss=(keys.KeyD?1:0)-(keys.KeyA?1:0)+stickInput.x;let fl=Math.hypot(ff,ss);if(fl>1){ff/=fl;ss/=fl}let fw=new THREE.Vector3(-Math.sin(player.yaw),0,-Math.cos(player.yaw)),rt=new THREE.Vector3(Math.cos(player.yaw),0,-Math.sin(player.yaw));player.pos.addScaledVector(fw,ff*dt*13);player.pos.addScaledVector(rt,ss*dt*13);player.pos.y-=dt*(parachute?3.2:10);if(player.pos.y<=0){player.pos.y=0;phase='landed';canopy.visible=false;landSquash=.4;toast('ВЫСАДКА! НАЙДИ СНАРЯЖЕНИЕ')}}
+ else if(phase==='fall'){let prevX=player.pos.x,prevZ=player.pos.z;let ff=(keys.KeyW?1:0)-(keys.KeyS?1:0)-stickInput.y,ss=(keys.KeyD?1:0)-(keys.KeyA?1:0)+stickInput.x;let fl=Math.hypot(ff,ss);if(fl>1){ff/=fl;ss/=fl}let fw=new THREE.Vector3(-Math.sin(player.yaw),0,-Math.cos(player.yaw)),rt=new THREE.Vector3(Math.cos(player.yaw),0,-Math.sin(player.yaw));player.pos.addScaledVector(fw,ff*dt*13);player.pos.addScaledVector(rt,ss*dt*13);resolveHouseCollision(prevX,prevZ);player.pos.y-=dt*(parachute?3.2:10);const support=buildSupportHeight(player.pos.x,player.pos.z);if(player.pos.y<=support){player.pos.y=support;phase='landed';canopy.visible=false;landSquash=.4;toast('ВЫСАДКА! НАЙДИ СНАРЯЖЕНИЕ')}}
  else if(phase==='landed'&&gameStarted){let prevX=player.pos.x,prevZ=player.pos.z;let f=(keys.KeyW?1:0)-(keys.KeyS?1:0)-stickInput.y,s=(keys.KeyD?1:0)-(keys.KeyA?1:0)+stickInput.x;let inputLen=Math.hypot(f,s);if(inputLen>1){f/=inputLen;s/=inputLen}let running=(keys.ShiftLeft||keys.ShiftRight||mobileSprint)&&!player.crouching;let speed=player.crouching?3.1:running?13:7.5;let forward=new THREE.Vector3(-Math.sin(player.yaw),0,-Math.cos(player.yaw)),right=new THREE.Vector3(Math.cos(player.yaw),0,-Math.sin(player.yaw));player.pos.addScaledVector(forward,f*speed*dt);player.pos.addScaledVector(right,s*speed*dt);player.moveAmount=THREE.MathUtils.damp(player.moveAmount,Math.min(1,inputLen),10,dt);player.pos.x=Math.max(-105,Math.min(105,player.pos.x));player.pos.z=Math.max(-105,Math.min(105,player.pos.z));resolveHouseCollision(prevX,prevZ);resolveBuildWallCollision(player,prevX,prevZ,.48);const support=buildSupportHeight(player.pos.x,player.pos.z);player.vy-=20*dt;player.pos.y+=player.vy*dt;if(player.pos.y<=support){if(player.pos.y<support-.12)landSquash=.2;player.pos.y=support;player.vy=0;player.grounded=true}else player.grounded=false
   if(buildMode&&buildGhost){const preview=buildPlacement(buildTypes[buildIndex]);buildGhost.position.copy(preview.position);buildGhost.rotation.y=preview.rotation;updateGhostValidity(!buildPlacementBlocked(buildTypes[buildIndex],preview.position,preview.rotation));}
   zone.t+=dt;if(zone.t>24){zone.t=0;zone.r=Math.max(18,zone.r-9);toast('ЗОНА СУЖАЕТСЯ!')}
