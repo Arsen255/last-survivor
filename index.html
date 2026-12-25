@@ -59,15 +59,17 @@
 <script>
 // Safari diagnostics: surface startup errors instead of leaving an inert start screen.
 window.addEventListener('error', function(ev){
+  if(window.__gameReady && ev.message==='Script error.') return;
   var box=document.getElementById('startupError');
   if(!box){box=document.createElement('div');box.id='startupError';box.style.cssText='position:fixed;z-index:99;left:12px;right:12px;top:12px;padding:12px 14px;background:#7d1f2b;color:white;border:1px solid #ffc1c1;border-radius:12px;font:14px/1.4 Arial,sans-serif;';document.body.appendChild(box);}
-  box.textContent='Ошибка запуска игры: '+(ev.message||'не удалось загрузить игровой модуль')+'. Проверь интернет и перезагрузи страницу.';
+  var hint = window.THREE ? '' : '. Проверь интернет и перезагрузи страницу.';
+  box.textContent='Ошибка запуска игры: '+(ev.message||'не удалось загрузить игровой модуль')+hint;
 });
 </script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js" crossorigin="anonymous"></script>
 <script>
 // Backup CDN for Safari/network cases where jsDelivr is unavailable.
-if(!window.THREE){document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.159.0/three.min.js"><\/script>')}
+if(!window.THREE){document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.159.0/three.min.js" crossorigin="anonymous"><\/script>')}
 </script>
 <script>
 (function(){
@@ -76,22 +78,24 @@ if(!window.THREE){document.write('<script src="https://cdnjs.cloudflare.com/ajax
  status.style.cssText='position:fixed;z-index:20;left:12px;right:12px;top:12px;padding:10px 12px;border-radius:10px;background:#17243a;color:#fff;font:14px Arial,sans-serif;text-align:center;display:none';
  document.body.appendChild(status);
  function showStatus(msg){status.textContent=msg;status.style.display='block';}
- window.addEventListener('error',function(e){ if(e.message) showStatus('Ошибка игры: '+e.message); });
+ window.addEventListener('error',function(e){ if(e.message && e.message!=='Script error.') showStatus('Ошибка игры: '+e.message); });
  const play=document.getElementById('play');
  play.addEventListener('click',function(){ if(!window.__gameReady) showStatus('Игра ещё загружается. Подожди немного и нажми снова.'); });
  function load(src, fallback){
-   const script=document.createElement('script'); script.src=src; script.async=true;
+   const script=document.createElement('script'); script.src=src; script.async=true; script.crossOrigin='anonymous';
    script.onload=function(){ if(window.THREE){ boot(); } else if(fallback){load(fallback,null);} else {fail();} };
    script.onerror=function(){ if(fallback){load(fallback,null);} else {fail();} };
    document.head.appendChild(script);
  }
  function fail(){ showStatus('Не удалось загрузить 3D-движок. Проверь интернет или открой игру по HTTPS-ссылке на сайте.'); }
  function boot(){
+   if(window.__gameReady) return;
    try { window.__gameReady=true; status.style.display='none';
 
 const THREE = window.THREE;
 const mount=document.querySelector('#game'),scene=new THREE.Scene();scene.background=new THREE.Color(0x91cce9);scene.fog=new THREE.Fog(0x91cce9,95,230);
 const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.1,500),renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,('ontouchstart' in window)?1.5:2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.1;mount.appendChild(renderer.domElement);
+renderer.domElement.addEventListener('webglcontextlost',function(e){e.preventDefault();showStatus('WebGL-контекст потерян. Перезагрузи страницу.');},false);
 scene.add(new THREE.HemisphereLight(0xe5f5ff,0x596c42,2.1));const sun=new THREE.DirectionalLight(0xfff0d7,3);sun.position.set(-65,100,45);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.camera.left=-110;sun.shadow.camera.right=110;sun.shadow.camera.top=110;sun.shadow.camera.bottom=-110;scene.add(sun);
 const mat=(c,r=.85)=>new THREE.MeshStandardMaterial({color:c,roughness:r});const mats={grass:mat(0x579b55),road:mat(0x343b43),sidewalk:mat(0xa6a7a1),concrete:mat(0x8c969b),brick:mat(0xb87558),roof:mat(0x454e5b),glass:mat(0x69b8d5,.28),wood:mat(0x98633b),metal:mat(0x46525e),leaf:mat(0x267748)};
 const ground=new THREE.Mesh(new THREE.PlaneGeometry(230,230),mats.grass);ground.rotation.x=-Math.PI/2;ground.position.y=-.12;ground.receiveShadow=true;scene.add(ground);
@@ -115,8 +119,11 @@ function tree(x,z){let g=new THREE.Group();g.position.set(x,0,z);scene.add(g);le
 for(let i=0;i<90;i++){let x=(Math.random()-.5)*205,z=(Math.random()-.5)*205;if(Math.abs(x%28)<7&&Math.abs(z%28)<7)continue;tree(x,z)}
 // Player character: articulated humanoid rig with layered clothes, face, gloves and boots.
 const player={pos:new THREE.Vector3(0,0,0),yaw:Math.PI,pitch:-.08,hp:100,shield:50,kills:0,ammo:{pistol:60,rifle:90,shotgun:24},mats:80,weapon:'rifle',grounded:false,vy:0,crouching:false,moveAmount:0,animTime:0};
+player.position=player.pos; // алиас: resolveBuildWallCollision читает entity.position
 const avatar=new THREE.Group();scene.add(avatar);
 const skinMat=mat(0xe4b18e),hairMat=mat(0x302a2a),shirtMat=mat(0x245d91),pantsMat=mat(0x28384c),armorMat=mat(0x172b43),trimMat=mat(0x4fc2df,.48),bootMat=mat(0x151d27),metalMat=mat(0x667783,.45);
+// Общие материалы оружия (используются и игроком, и ботами)
+const darkGun=mat(0x151d27,.42),metalGun=mat(0x8394a3,.38),accentGun=mat(0xd0a44c,.5);
 const upperBody=new THREE.Group();upperBody.position.y=0;avatar.add(upperBody);
 const torso=new THREE.Mesh(new THREE.CapsuleGeometry(.34,.62,6,12),shirtMat);torso.position.set(0,1.12,0);torso.castShadow=true;upperBody.add(torso);
 const vest=new THREE.Mesh(new THREE.BoxGeometry(.61,.62,.34),armorMat);vest.position.set(0,1.16,-.015);vest.castShadow=true;upperBody.add(vest);
@@ -161,7 +168,6 @@ const gunGroup=new THREE.Group();upperBody.add(gunGroup);gunGroup.position.set(.
 function gunModel(type){
  while(gunGroup.children.length)gunGroup.remove(gunGroup.children[0]);
  const bodyColor=type==='shotgun'?0x79543b:type==='pistol'?0x3c4654:0x303d4b;
- const darkGun=mat(0x151d27,.42),metalGun=mat(0x8394a3,.38),accentGun=mat(0xd0a44c,.5);
  const receiver=new THREE.Mesh(new THREE.BoxGeometry(type==='pistol'?.19:.25,.19,type==='shotgun'?.78:.72),mat(bodyColor,.48));
  receiver.position.set(0,.12,-.14);receiver.castShadow=true;gunGroup.add(receiver);
  const handguard=new THREE.Mesh(new THREE.BoxGeometry(.20,.13,type==='shotgun'?.48:.40),darkGun);handguard.position.set(0,.12,-.60);gunGroup.add(handguard);
@@ -383,7 +389,7 @@ document.addEventListener('keydown',e=>{
  if(['Digit1','Digit2','Digit3'].includes(e.code)){player.weapon=({Digit1:'pistol',Digit2:'rifle',Digit3:'shotgun'})[e.code];gunModel(player.weapon);equipBlend=0;equipTarget=1;updateHud()}
 });
 document.addEventListener('keyup',e=>keys[e.code]=false);
-document.addEventListener('mousemove',e=>{if(!locked)return;player.yaw-=e.movementX*.0022;player.pitch=THREE.MathUtils.clamp(player.pitch-e.movementY*.002,-.62,.62);mouseMotion=Math.min(1,mouseMotion+Math.hypot(e.movementX,e.movementY)*.003)});
+document.addEventListener('mousemove',e=>{if(!locked)return;const mx=e.movementX||0,my=e.movementY||0;player.yaw-=mx*.0022;player.pitch=THREE.MathUtils.clamp(player.pitch-my*.002,-.62,.62);mouseMotion=Math.min(1,mouseMotion+Math.hypot(mx,my)*.003)});
 document.addEventListener('mousedown',e=>{if(e.button===0&&locked&&gameStarted){mouseDown=true;if(buildMode)placeBuild();else shoot()}});document.addEventListener('mouseup',()=>mouseDown=false);
 // iPhone/iPad Safari-safe touch controls. Use native Touch Events for iOS,
 // because local HTML files can behave differently with Pointer Events in WebKit.
@@ -582,8 +588,7 @@ function animate(now){requestAnimationFrame(animate);let dt=Math.min((now-last)/
  upperBody.rotation.x=player.crouching ? .16 : Math.sin(player.animTime*2)*.012;
  upperBody.position.y=idleBob+Math.abs(gait)*.025;
  headGroup.rotation.x=player.crouching ? -.08 : Math.sin(player.animTime*1.3)*.015;
- avatar.scale.y=THREE.MathUtils.damp(avatar.scale.y,player.crouching ? .78 : 1,12,dt);
- avatar.scale.y*=1-landSquash*.22;
+ avatar.scale.y=THREE.MathUtils.damp(avatar.scale.y,(player.crouching ? .78 : 1)*(1-landSquash*.22),12,dt);
  gunGroup.position.x=.46+Math.sin(player.animTime*13)*player.moveAmount*.012;gunGroup.position.y=1.24-equipDrop*.78+weaponRecoil*.035;gunGroup.position.z=-.28+equipDrop*.55+weaponRecoil*.20+Math.abs(gait)*.024;gunGroup.rotation.x=-equipDrop*.52+weaponRecoil*.26+Math.sin(player.animTime*13)*player.moveAmount*.025;gunGroup.rotation.y=Math.sin(player.animTime*7)*player.moveAmount*.025;
  avatar.position.set(player.pos.x,player.pos.y,player.pos.z);avatar.rotation.y=player.yaw;
  for(const b of bots){if(!b.alive)continue;b.g.rotation.z=Math.sin(b.phase*.5)*.012;b.g.position.y=Math.sin(b.phase)*.018}
@@ -597,6 +602,6 @@ requestAnimationFrame(animate);addEventListener('resize',()=>{camera.aspect=inne
 
    } catch(err){ showStatus('Не удалось запустить игру: '+(err && err.message ? err.message : err)); console.error(err); }
  }
- load('https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js','https://cdnjs.cloudflare.com/ajax/libs/three.js/0.159.0/three.min.js');
+ if(window.THREE){ boot(); } else { load('https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js','https://cdnjs.cloudflare.com/ajax/libs/three.js/0.159.0/three.min.js'); }
 })();
 </script></body></html>
